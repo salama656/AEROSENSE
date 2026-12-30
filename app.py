@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -248,6 +247,107 @@ def render_engine(model_file, title):
         html,
         height=700,
         scrolling=False
+    )
+
+
+# =========================================================
+# LIVE ENVIRONMENTAL SENSOR — SUPABASE CLOUD READER
+# =========================================================
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+
+def read_cloud_sensor_reading():
+    """Fetch the newest DHT11 reading sent by the laptop bridge."""
+    try:
+        supabase_url = st.secrets["supabase"]["url"].rstrip("/")
+        publishable_key = st.secrets["supabase"]["publishable_key"]
+
+        query = urllib.parse.urlencode({
+            "select": "temperature,humidity,recorded_at",
+            "order": "recorded_at.desc",
+            "limit": "1"
+        })
+        endpoint = f"{supabase_url}/rest/v1/sensor_readings?{query}"
+        request = urllib.request.Request(
+            endpoint,
+            headers={
+                "apikey": publishable_key,
+                "Accept": "application/json"
+            },
+            method="GET"
+        )
+
+        with urllib.request.urlopen(request, timeout=8) as response:
+            rows = json.loads(response.read().decode("utf-8"))
+
+        if not rows:
+            return None, "No sensor readings have reached the cloud yet. Start sensor_bridge.py on your laptop."
+
+        row = rows[0]
+        recorded_at = datetime.fromisoformat(
+            row["recorded_at"].replace("Z", "+00:00")
+        )
+        age_seconds = max(
+            0,
+            (datetime.now(timezone.utc) - recorded_at).total_seconds()
+        )
+
+        return {
+            "temperature": float(row["temperature"]),
+            "humidity": float(row["humidity"]),
+            "recorded_at": recorded_at,
+            "age_seconds": age_seconds,
+            "online": age_seconds <= 15
+        }, None
+
+    except KeyError:
+        return None, "Supabase settings are missing. Check the Streamlit Secrets configuration."
+    except urllib.error.HTTPError as error:
+        return None, f"Supabase returned HTTP {error.code}. Check the project URL, publishable key and table read policy."
+    except urllib.error.URLError:
+        return None, "Could not reach Supabase. Check the app's internet connection."
+    except Exception as error:
+        return None, f"Could not load cloud sensor data: {error}"
+
+
+@st.fragment(run_every="2s")
+def render_live_sensor_panel():
+    """Refresh the cloud-connected DHT11 display independently every two seconds."""
+    st.markdown("### LIVE ENVIRONMENTAL SENSOR")
+    reading, error = read_cloud_sensor_reading()
+
+    if reading is None:
+        st.warning("LIVE SENSOR: WAITING / NOT CONNECTED")
+        st.caption(error)
+        return
+
+    temp_col, humidity_col, status_col = st.columns(3)
+    temp_col.metric("AMBIENT TEMPERATURE", f"{reading['temperature']:.1f} °C")
+    humidity_col.metric("RELATIVE HUMIDITY", f"{reading['humidity']:.1f} %")
+    status_col.metric(
+        "SENSOR STATUS",
+        "ONLINE" if reading["online"] else "OFFLINE"
+    )
+
+    local_time = reading["recorded_at"].astimezone().strftime("%H:%M:%S")
+    st.caption(
+        "Source: Arduino Nano + DHT11 · "
+        f"Last reading: {local_time}"
+    )
+
+    if not reading["online"]:
+        st.warning(
+            "The latest reading is more than 15 seconds old. "
+            "Check that the Arduino and sensor_bridge.py are running."
+        )
+
+    st.info(
+        "The DHT11 measures surrounding air temperature and humidity. "
+        "It does not measure the inside of the motor or engine."
     )
 
 
@@ -543,7 +643,7 @@ def render_sidebar():
 
         st.caption("STATUS: SOFTWARE PROTOTYPE")
 
-        st.caption("DATA: SIMULATED")
+        st.caption("DATA: LIVE DHT11 + SIMULATED ENGINE TELEMETRY")
 
         st.divider()
 
@@ -675,6 +775,9 @@ def mission_control():
 
     st.caption("Engine monitoring and telemetry overview.")
 
+    render_live_sensor_panel()
+    st.divider()
+
     st.markdown("""
 
     <div class="panel">
@@ -682,7 +785,7 @@ def mission_control():
         <span class="muted">SYSTEM MODE</span><br><br>
 
         <span style="color:#55D8F5;font-weight:700;">
-        ● SIMULATION MODE — DEMONSTRATION DATA
+        ● HYBRID MODE — LIVE SENSOR + SIMULATED ENGINE DATA
         </span><br><br>
 
         <span class="muted">
@@ -758,8 +861,8 @@ def mission_control():
     )
 
     st.info(
-        "These are generated demonstration readings. "
-        "Physical sensor integration has not been connected yet."
+        "The DHT11 environmental readings above are live from the Arduino Nano. "
+        "RPM, vibration and the engine telemetry charts remain simulated."
     )
 
 
@@ -1204,6 +1307,8 @@ def system_architecture():
 
     st.title("System Architecture")
 
+    st.caption("The laptop reads the Arduino over USB serial and securely relays DHT11 readings to Supabase. The deployed dashboard retrieves the latest cloud reading.")
+
     st.write(
         "AEROSENSE combines mechanical hardware, electronic "
         "measurements, data transmission and machine learning."
@@ -1221,7 +1326,8 @@ def system_architecture():
         (
             "02",
             "SENSOR LAYER",
-            "RPM, vibration and temperature measurements."
+            "Live ambient temperature and humidity from the DHT11. "
+            "RPM and vibration remain simulated."
         ),
 
         (
@@ -1234,8 +1340,8 @@ def system_architecture():
         (
             "04",
             "DATA COMMUNICATION",
-            "Transfers readings to the computer through a "
-            "supported connection."
+            "The laptop sends readings securely to Supabase, "
+            "then the deployed dashboard retrieves them."
         ),
 
         (
@@ -1319,9 +1425,10 @@ def system_architecture():
     )
 
     st.warning(
-        "The current application uses simulated measurements. "
-        "Sensor acquisition and controller communication are "
-        "planned hardware-integration stages."
+        "The Arduino Nano sends live DHT11 ambient temperature and humidity "
+        "to the laptop over USB serial. The laptop relays those readings to Supabase "
+        "for the deployed dashboard. RPM and vibration are still demonstration data; "
+        "the DHT11 is not an engine-internal temperature sensor."
     )
 
 
